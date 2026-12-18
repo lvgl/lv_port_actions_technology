@@ -1864,7 +1864,19 @@ static struct net_buf *nfy_mult[CONFIG_BT_MAX_CONN];
 static int gatt_notify_mult_send(struct bt_conn *conn, struct net_buf **buf)
 {
 	struct nfy_mult_data *data = nfy_mult_user_data(*buf);
+	struct bt_att_notify_mult *first =
+		(void *)((*buf)->data + sizeof(struct bt_att_hdr));
 	int ret;
+
+	/* A batch with only one tuple must use a regular notification. */
+	if ((*buf)->len == sizeof(struct bt_att_hdr) + sizeof(*first) +
+	    sys_le16_to_cpu(first->len)) {
+		uint16_t handle = sys_le16_to_cpu(first->handle);
+
+		net_buf_pull(*buf, sizeof(struct bt_att_hdr) + sizeof(*first));
+		net_buf_push_le16(*buf, handle);
+		net_buf_push_u8(*buf, BT_ATT_OP_NOTIFY);
+	}
 
 	ret = bt_att_send(conn, *buf, data->func, data->user_data);
 	if (ret < 0) {
@@ -1917,6 +1929,7 @@ static int gatt_notify_mult(struct bt_conn *conn, uint16_t handle,
 	 * the existing buffer and proceed to create a new one
 	 */
 	if (*buf && ((net_buf_tailroom(*buf) < sizeof(*nfy) + params->len) ||
+	    (*buf)->len + sizeof(*nfy) + params->len > bt_att_get_mtu(conn) ||
 	    !nfy_mult_data_match(*buf, params->func, params->user_data))) {
 		int ret;
 
@@ -1974,7 +1987,8 @@ static int gatt_notify(struct bt_conn *conn, uint16_t handle,
 		int err;
 
 		err = gatt_notify_mult(conn, handle, params);
-		if (err && err != -ENOMEM) {
+		/* Only fall back if the value could not be queued. */
+		if (err != -ENOMEM) {
 			return err;
 		}
 	}
